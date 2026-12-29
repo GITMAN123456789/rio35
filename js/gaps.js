@@ -20,7 +20,7 @@ const SEEN = 14; // the same for a traced one, where two roads side by side can 
 const ANGLE = 35 * RAD;
 const REACH = 35; // how far the end of a road may be from the one it meets
 const TOUCH = 12;
-const SCRAP = 120; // shorter than this on its own isn't worth drawing
+const SCRAP = 120; // shorter than this on its own isn't worth drawing, unless someone traced it on purpose
 const STEP = 12;
 
 /** Smallest angle between two undirected lines. */
@@ -366,10 +366,13 @@ export function fillGaps(elements, lines, { rail = [], passes = [], gates = [] }
       run.len = p[e].m - p[s].m;
       run.pts = p.slice(s, e + 1).map((q) => [q.x, q.y]);
       /* parts from a mapped road and comes back without ever getting far from it: just loose drawing */
-      if (run.a && run.b && (run.len < SCRAP || p.slice(i, j + 1).every((q) => nearest(q.x, q.y, sharp ? SEEN : 45)))) {
+      const loose = (reach) => p.slice(i, j + 1).every((q) => nearest(q.x, q.y, reach));
+      if (run.a && run.b && (sharp ? loose(p[j].m - p[i].m < SCRAP ? 20 : SEEN) : run.len < SCRAP || loose(45))) {
         i = j;
         continue;
       }
+      /* a short link or a dip through a wash that was traced was seen to be there */
+      run.sure = sharp && ((run.a && run.b) || (i === 0 && j === p.length - 1));
       for (const k of [run.ka, run.kb]) if (k) k.runs++;
       runs.push(run);
       mine.addLine(run.pts, run);
@@ -394,7 +397,7 @@ export function fillGaps(elements, lines, { rail = [], passes = [], gates = [] }
   }
   const total = new Map();
   for (const r of runs) total.set(find(r.g), (total.get(find(r.g)) || 0) + r.len);
-  const kept = runs.filter((r) => total.get(find(r.g)) >= SCRAP);
+  const kept = runs.filter((r) => r.sure || total.get(find(r.g)) >= SCRAP);
 
   /* 3. add what is left, sharing nodes wherever roads meet */
   let metres = 0;

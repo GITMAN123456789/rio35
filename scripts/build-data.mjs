@@ -13,7 +13,7 @@ import { Network, Land, MI } from '../js/engine.js';
 import { markTracts } from '../js/tracts.js';
 
 /* Raise this when the way the files are put together changes, and the next push rebuilds them. */
-const RECIPE = '2';
+const RECIPE = '3';
 
 const UA = `rio35-trail-map/1.0 (${process.env.GITHUB_REPOSITORY ? `https://github.com/${process.env.GITHUB_REPOSITORY}` : 'personal trail map'})`;
 const plain = globalThis.fetch;
@@ -53,7 +53,7 @@ if (want === 'both' || want === 'trails') {
     const own = Array.from({ length: net.eL.length }, (_, e) => e).filter((e) => net.tagsOf(e).src === src);
     const long = own.reduce((s, e) => s + net.eL[e], 0) / MI;
     console.log(`${Math.round(long)} miles from ${src === 'blm' ? 'BLM\'s inventory' : 'traced images'}`);
-    if (long < (src === 'blm' ? 150 : 8)) throw new Error(`Too few roads from ${src}`);
+    if (long < (src === 'blm' ? 150 : 5)) throw new Error(`Too few roads from ${src}`);
   }
   save('trails.json', pack);
 }

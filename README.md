@@ -26,7 +26,7 @@ If a trail is missing or wrong, fix it on [OpenStreetMap](https://www.openstreet
 | --- | --- |
 | Trails, roads, gates, places | OpenStreetMap contributors, ODbL |
 | Open routes OpenStreetMap lacks | BLM Ground Transportation Linear Features |
-| Access roads by the railroad south of Needles | Traced from satellite images, in `js/traced.js` |
+| Access roads along the railroad, Goffs to Yucca | Traced from satellite images, in `js/traced.js` |
 | Satellite images | Esri World Imagery; USGS for offline use |
 | Land ownership | BLM Surface Management Agency. Yellow marks private tracts of 2 square miles or more with few streets |
 | Wilderness | Wilderness Connect |

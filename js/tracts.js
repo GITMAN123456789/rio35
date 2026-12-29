@@ -94,7 +94,8 @@ function density(sum, window) {
 }
 
 const isStreet = (t) => /^(residential|living_street|service)$/.test(t.highway) || !!t.service;
-const isGrid = (t, len, dx, dy) => isStreet(t) || (len >= 80 && Math.min(Math.abs(dx), Math.abs(dy)) <= len * 0.07);
+/* The roads traced along the railroad are just as straight, but no one lives on them. */
+const isGrid = (t, len, dx, dy) => isStreet(t) || (t.src !== 'traced' && len >= 80 && Math.min(Math.abs(dx), Math.abs(dy)) <= len * 0.07);
 
 /** Wear away narrow necks and slivers, then grow back what is left. A square brush keeps square corners. */
 function open(on, times) {
