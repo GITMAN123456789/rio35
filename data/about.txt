@@ -1,0 +1,1 @@
+Trail and land data go here. scripts/build-data.mjs makes them; until then the app fetches its own.

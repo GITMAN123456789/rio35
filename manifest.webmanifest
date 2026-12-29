@@ -1,0 +1,18 @@
+{
+  "name": "Rio 35 trail map",
+  "short_name": "Rio 35",
+  "description": "Every mapped trail, road and access road within 35 miles of Rio Buena Vista in Needles.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#4c2f16",
+  "theme_color": "#4c2f16",
+  "categories": ["navigation", "sports"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
