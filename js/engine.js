@@ -601,8 +601,8 @@ function speedMps(t, k, veh) {
   return Math.max(2, mph) * MPH;
 }
 
-/* Closed land costs so much that no detour is too long. It is only used when a start or end is inside it. */
-const CLOSED = 999;
+/* Closed land is off the table whenever a legal way exists. When none does, it costs ten times as much. */
+const CLOSED = 9;
 const TRAIL_COST = { hwy: 5, road: 3, dirt: 1.15, access: 1.7, trail: 1, single: 1.05, foot: 9, aisle: 4, race: 9 };
 const SNAP_BIAS = { hwy: 1, road: 0.7, dirt: 0.15, access: 0.6, trail: 0, single: 0.05, foot: 2, aisle: 2.2, race: 3 };
 
@@ -1014,6 +1014,7 @@ export class Network {
 
     /* per-edge cost: way cost, then the things that vary along a way */
     const cost = new Float64Array(nE);
+    const closed = new Float32Array(nE); // share of each edge this vehicle may not ride
     const street = o.veh === 'sxs' || o.veh === 'bike';
     let floor = Infinity;
     for (let e = 0; e < nE; e++) {
@@ -1027,14 +1028,14 @@ export class Network {
           else if (c.k === 'hwy') f *= 5;
           else if (c.k === 'road') f *= c.su === 1 ? 2.5 : 1.6;
         }
-        if (f < floor) floor = f; // before the surcharges below, so the search never overestimates
-        f *= 1 + CLOSED * this.shut(e, o);
+        if (f < floor) floor = f; // before the surcharge below, so the search never overestimates
+        closed[e] = this.shut(e, o);
         if (o.lessPrivate && this.ePriv && this.ePriv[e] && (c.k === 'trail' || c.k === 'single' || c.k === 'dirt' || c.k === 'access')) f *= 2.5;
       }
       cost[e] = f;
     }
 
-    p = { key, opt: o, perm, secM, cost, floor: floor === Infinity ? 1 : floor };
+    p = { key, opt: o, perm, secM, cost, closed, anyClosed: closed.some((x) => x > 0), floor: floor === Infinity ? 1 : floor };
     /* gates and turns, in the same units as cost: seconds for 'fast', metres otherwise */
     p.gate = o.style === 'fast' ? 25 : 60;
     p.locked = o.style === 'fast' ? 900 : 6000;
@@ -1091,11 +1092,11 @@ export class Network {
     if (!this.eWild) return 0;
     return Math.max(this.eWild[e], this.barred(e, opt) ? this.eZoneShare[e] : 0);
   }
-  /** Cost of riding part of an edge. If only some of it is closed, only that some is dear. */
-  #stretch(e, from, to, p) {
+  /** Cost of riding part of an edge, where `fine` is the surcharge on closed land (Infinity: not at all). */
+  #stretch(e, from, to, p, fine) {
     const len = Math.abs(to - from);
-    const share = this.shut(e, p.opt);
-    if (!share || share === 1 || len < 1) return len * p.cost[e];
+    if (!p.closed[e] || len < 1) return len * p.cost[e];
+    /* only some of it may be closed: look at the part actually ridden */
     const n = Math.max(1, Math.ceil(len / 40));
     let shut = 0;
     for (let i = 0; i < n; i++) {
@@ -1103,7 +1104,7 @@ export class Network {
       const c = this.land.closure(...this.slice(e, m, m)[0]);
       if (c.wild || (c.zone && bans(c.zone, p.opt.veh, p.opt.plated))) shut++;
     }
-    return ((len * p.cost[e]) / (1 + CLOSED * share)) * (1 + (CLOSED * shut) / n);
+    return shut ? len * p.cost[e] * (1 + (fine * shut) / n) : len * p.cost[e];
   }
   /** Name of the area that bars this vehicle from an edge, or ''. */
   barred(e, { veh, plated }) {
@@ -1237,7 +1238,7 @@ export class Network {
       if (trailish && i.k === 'single' && p.opt.veh === 'bike') bias = -0.2;
       if (i.minor && i.k !== 'aisle') bias += 0.5;
       if (i.rank > maxRank) bias += 0.8; // not drawn at this zoom, so probably not what was meant
-      if (this.shut(h.e, p.opt)) bias += 1.2;
+      if (p.closed[h.e]) bias += 1.2;
       const pc = this.piece(p, h.e);
       if (p.size[pc] < mainSize * 0.02) bias += 1.4;
       h.piece = pc;
@@ -1321,9 +1322,16 @@ export class Network {
     return p.opt.veh === 'bike' ? p.locked : Infinity;
   }
 
-  /** Best path between two snapped points. A* over directed edges, so one-ways, gates and banned turns hold. */
+  /** Best path between two snapped points: a fully legal one if there is any, however long. */
   leg(s, t, p) {
-    const { cost, floor } = p;
+    const legal = this.#search(s, t, p, Infinity);
+    return legal || !p.anyClosed ? legal : this.#search(s, t, p, CLOSED);
+  }
+
+  /** A* over directed edges, so one-ways, gates and banned turns hold. */
+  #search(s, t, p, fine) {
+    const { floor, closed } = p;
+    const whole = (e) => (closed[e] ? this.eL[e] * p.cost[e] * (1 + fine * closed[e]) : this.eL[e] * p.cost[e]);
     let best = Infinity;
     let bestFrom = -1;
     let bestDir = 0;
@@ -1334,7 +1342,8 @@ export class Network {
     if (s.e === t.e) {
       const one = this.way(s.e).one;
       direct = one === 0 || (forward ? one === 1 : one === -1) || along < 1;
-      if (direct) best = this.#stretch(s.e, s.off, t.off, p);
+      if (direct) best = this.#stretch(s.e, s.off, t.off, p, fine);
+      if (best === Infinity) direct = false;
     }
     const n = this.eA.length * 2;
     const g = new Float64Array(n).fill(Infinity);
@@ -1349,14 +1358,14 @@ export class Network {
     };
     const START = -2;
     const seed = (d, c) => {
-      if (!this.open(d)) return;
+      if (!this.open(d) || c === Infinity) return;
       g[d] = c;
       prev[d] = START;
       heap.push(c + h(this.head(d)), d);
     };
-    seed(2 * s.e, this.#stretch(s.e, s.off, this.eL[s.e], p));
-    seed(2 * s.e + 1, this.#stretch(s.e, s.off, 0, p));
-    const last = [this.#stretch(t.e, 0, t.off, p), this.#stretch(t.e, this.eL[t.e], t.off, p)]; // arriving from A, from B
+    seed(2 * s.e, this.#stretch(s.e, s.off, this.eL[s.e], p, fine));
+    seed(2 * s.e + 1, this.#stretch(s.e, s.off, 0, p, fine));
+    const last = [this.#stretch(t.e, 0, t.off, p, fine), this.#stretch(t.e, this.eL[t.e], t.off, p, fine)]; // arriving from A, from B
 
     while (heap.size) {
       const [f, d] = heap.pop();
@@ -1369,7 +1378,7 @@ export class Network {
       for (let q = this.out[v]; q < this.out[v + 1]; q++) {
         const d2 = this.outE[q];
         const e2 = d2 >> 1;
-        if (d2 === (d ^ 1) || cost[e2] === Infinity || !this.open(d2)) continue;
+        if (d2 === (d ^ 1) || p.cost[e2] === Infinity || !this.open(d2)) continue;
         if (!this.#canTurn(d, d2, v)) continue;
         const bend = p.bend && Math.abs(this.turnBetween(d, d2)) > 50 ? p.bend : 0;
         const base = g[d] + gate + bend;
@@ -1381,7 +1390,8 @@ export class Network {
             bestDir = d2 & 1;
           }
         }
-        const c = base + this.eL[e2] * cost[e2];
+        const c = base + whole(e2);
+        if (c === Infinity) continue;
         if (c < g[d2]) {
           g[d2] = c;
           prev[d2] = d;
@@ -2021,6 +2031,28 @@ export function packLand(ownership, wilderness, meta = {}) {
   return { v: 1, made: meta.made || new Date().toISOString(), polys };
 }
 
+/* Each outline is indexed in thin bands of latitude, so a lookup only touches the few edges level with it. */
+const BAND = 0.002;
+function rowsOf(rings) {
+  let base = 90; // simplified holes can poke a little outside their outline, so take every ring's extent
+  let top = -90;
+  for (const r of rings) {
+    for (let i = 1; i < r.length; i += 2) {
+      base = Math.min(base, r[i]);
+      top = Math.max(top, r[i]);
+    }
+  }
+  const rows = Array.from({ length: Math.floor((top - base) / BAND) + 1 }, () => []);
+  const row = (y) => Math.floor((y - base) / BAND);
+  for (const r of rings) {
+    for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
+      const last = row(Math.max(r[i + 1], r[j + 1]));
+      for (let k = row(Math.min(r[i + 1], r[j + 1])); k <= last; k++) rows[k].push(r[j], r[j + 1], r[i], r[i + 1]);
+    }
+  }
+  return { base, rows };
+}
+
 export class Land {
   constructor(pack) {
     this.made = pack.made;
@@ -2047,7 +2079,7 @@ export class Land {
         y0 = Math.min(y0, out[0][i + 1]);
         y1 = Math.max(y1, out[0][i + 1]);
       }
-      return { owner, name, rings: out, x0, x1, y0, y1 };
+      return { owner, name, rings: out, x0, x1, y0, y1, ...rowsOf(out) };
     });
     this.size = 0.02;
     this.grid = new Map();
@@ -2064,14 +2096,29 @@ export class Land {
 
   static #inside(p, x, y) {
     let odd = false;
-    for (const r of p.rings) {
-      for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-        const yi = r[i + 1];
-        const yj = r[j + 1];
-        if (yi > y !== yj > y && x < ((r[j] - r[i]) * (y - yi)) / (yj - yi) + r[i]) odd = !odd;
-      }
+    const row = p.rows[Math.floor((y - p.base) / BAND)] || [];
+    for (let i = 0; i < row.length; i += 4) {
+      const yj = row[i + 1];
+      const yi = row[i + 3];
+      if (yi > y !== yj > y && x < ((row[i] - row[i + 2]) * (y - yi)) / (yj - yi) + row[i + 2]) odd = !odd;
     }
     return odd;
+  }
+
+  /** Is a point more than `limit` metres from the outline of a polygon it is in? */
+  #clear(lon, lat, index, limit = 60) {
+    const p = this.polys[index];
+    const dy = limit / (EARTH * RAD);
+    const dx = dy / Math.cos(lat * RAD);
+    const last = Math.min(p.rows.length - 1, Math.floor((lat + dy - p.base) / BAND));
+    for (let k = Math.max(0, Math.floor((lat - dy - p.base) / BAND)); k <= last; k++) {
+      const row = p.rows[k];
+      for (let i = 0; i < row.length; i += 4) {
+        if ((row[i] < lon - dx && row[i + 2] < lon - dx) || (row[i] > lon + dx && row[i + 2] > lon + dx)) continue;
+        if (onSegment(lon, lat, row[i], row[i + 1], row[i + 2], row[i + 3]).d <= limit) return false;
+      }
+    }
+    return true;
   }
 
   /** Owner and wilderness at a point. `owner: null` means none of the mapped owners, which here means BLM. */
@@ -2111,8 +2158,8 @@ export class Land {
   /** Wilderness or special-rule area around a point, ignoring roads that only skirt its edge. */
   closure(lon, lat, here = this.at(lon, lat)) {
     return {
-      wild: here.wild && this.depth(lon, lat, here.wildIndex) > 60 ? here.wild : '',
-      zone: ZONES.includes(here.name) && this.depth(lon, lat, here.index) > 60 ? here.name : ''
+      wild: here.wild && this.#clear(lon, lat, here.wildIndex) ? here.wild : '',
+      zone: ZONES.includes(here.name) && this.#clear(lon, lat, here.index) ? here.name : ''
     };
   }
 

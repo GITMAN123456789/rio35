@@ -1,6 +1,6 @@
 /* Offline support: keeps the app itself, the trail data and saved or recently seen USGS images.
    VERSION and FILES are written by scripts/stamp.mjs. */
-const VERSION = 'e5207dbe0b';
+const VERSION = '2c785966a4';
 const FILES = [
   './',
   'index.html',
