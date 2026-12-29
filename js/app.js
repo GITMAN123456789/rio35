@@ -1170,7 +1170,7 @@ function infoView() {
     if (!i.place) title = net.shortLabel(i.e);
     const shut = i.land && w.k !== 'hwy' ? S.land.closure(i.lon, i.lat, i.land) : { wild: '', zone: '' };
     const no = (v) => (shut.wild ? 'Wilderness' : shut.zone && E.bans(shut.zone, v, set.plated) ? (shut.zone === E.MOJAVE && v === 'sxs' ? 'Not allowed' : 'Street-legal only') : '');
-    const say = (code, v) => (code && no(v) ? no(v) : code === 1 ? 'Open' : code === 2 ? (w.reason === 'private' ? 'Marked private' : `Needs ${w.reason === 'permit' ? 'a permit' : 'permission'}`) : code === 3 ? 'Not confirmed' : v === 'bike' ? 'Not allowed' : w.k === 'single' ? 'Too narrow' : 'Not allowed');
+    const say = (code, v) => (code && no(v) ? no(v) : code === 1 ? (t.src === 'traced' ? 'Not confirmed' : 'Open') : code === 2 ? (w.reason === 'private' ? 'Marked private' : `Needs ${w.reason === 'permit' ? 'a permit' : 'permission'}`) : code === 3 ? 'Not confirmed' : v === 'bike' ? 'Not allowed' : w.k === 'single' ? 'Too narrow' : 'Not allowed');
     kids.push(h('div', { class: 'can' }, E.VEH.map((v) => h('div', { class: w.perm[v] && !no(v) ? '' : 'no' }, vehicle(v), h('b', {}, VEHICLES[v].label), say(w.perm[v], v)))));
     const mix = {};
     for (const e of i.whole.edges) mix[net.way(e).k] = (mix[net.way(e).k] || 0) + net.eL[e];
