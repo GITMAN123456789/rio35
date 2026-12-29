@@ -60,6 +60,7 @@
     <g id="i-fuel"><path d="M6 20V6a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v14M4.500 20h12M8 8.500h5M15 11h1.500a1.500 1.500 0 0 1 1.500 1.500V16a1.400 1.400 0 0 0 2.800 0V9L18 6.500"/></g>
     <g id="i-gate"><path d="M4 5v15M20 5v15M4 8.500h16M4 16.500h16M4 16.500l16-8"/></g>
     <g id="i-sun"><path d="M4 18.500h16M7 15a5 5 0 0 1 10 0M12 4v3M4.800 8.300l2 2M19.200 8.300l-2 2M2.500 15h2M19.500 15h2"/></g>
+    <g id="i-heading"><path d="M12 6.500 17.800 20.300 12 17.400 6.200 20.300z"/><path d="M8.200 3.700a9.600 9.600 0 0 1 7.600 0"/></g>
     <g id="i-loop3d"><path d="M12 3.500 4.500 7.600v8.800l7.500 4.100 7.500-4.100V7.600zM4.500 7.600l7.500 4.100 7.500-4.100M12 11.700v8.800"/></g>
   </defs>
 </svg>
@@ -75,11 +76,11 @@
 
 <div id="tools">
   <div class="stack">
-    <button id="b-land" aria-pressed="true" aria-label="Highlight private land in yellow"><svg class="ic" viewBox="0 0 24 24"><use href="#i-land"/></svg></button>
+    <button id="b-land" aria-pressed="true" aria-label="Mark large private tracts in yellow"><svg class="ic" viewBox="0 0 24 24"><use href="#i-land"/></svg></button>
     <button id="b-layers" aria-label="Map layers"><svg class="ic" viewBox="0 0 24 24"><use href="#i-layers"/></svg></button>
     <button id="b-search" aria-label="Search trails and places"><svg class="ic" viewBox="0 0 24 24"><use href="#i-search"/></svg></button>
   </div>
-  <button class="round" id="b-locate" aria-label="Show my location"><svg class="ic" viewBox="0 0 24 24"><use href="#i-locate"/></svg></button>
+  <button class="round" id="b-locate" data-mode="off" aria-label="Show my location"><svg class="ic" viewBox="0 0 24 24"><use href="#i-locate"/></svg></button>
   <button class="round" id="b-north" aria-label="Point the map north" hidden><svg class="ic needle" viewBox="0 0 24 24"><path d="M12 3 8.300 12h7.400z" fill="#e5484d" stroke="none"/><path d="M12 21l3.700-9H8.300z" fill="currentColor" stroke="none" opacity=".45"/></svg></button>
 </div>
 

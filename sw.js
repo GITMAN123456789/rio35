@@ -1,6 +1,6 @@
 /* Offline support: keeps the app itself, the trail data and saved or recently seen USGS images.
    VERSION and FILES are written by scripts/stamp.mjs. */
-const VERSION = '2c785966a4';
+const VERSION = '989ae093c8';
 const FILES = [
   './',
   'index.html',
@@ -10,8 +10,12 @@ const FILES = [
   'js/data.js',
   'js/elev.js',
   'js/engine.js',
+  'js/gaps.js',
   'js/guide.js',
+  'js/live.js',
   'js/map.js',
+  'js/traced.js',
+  'js/tracts.js',
   'js/ui.js',
   'fonts/bc-600.woff2',
   'fonts/bc-700.woff2',
@@ -35,8 +39,19 @@ const RECENT_MAX = 1500;
 const PUBLIC = ['basemap.nationalmap.gov', 's3.amazonaws.com'];
 
 self.addEventListener('install', (e) => {
-  /* No skipWaiting: a new version takes over on the next launch, so files never mix mid-ride. */
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))));
+  /* No skipWaiting here: a new version takes over on the next launch, or when it is asked to, so files never mix mid-ride. */
+  e.waitUntil((async () => {
+    const shell = await caches.open(SHELL);
+    await shell.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })));
+    /* Fetch the trails that go with it too, so the first ride with a new version doesn't need a signal. */
+    const data = await caches.open(DATA);
+    await data.addAll(['data/trails.json', 'data/land.json'].map((f) => new Request(f, { cache: 'reload' }))).catch(() => {});
+  })());
+});
+
+/* The app asks for this when the person taps Restart. */
+self.addEventListener('message', (e) => {
+  if (e.data === 'take over') self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {

@@ -4,7 +4,9 @@ import * as Data from './data.js';
 import * as Elev from './elev.js';
 import { TrailMap, BASES, BRANCH_COLOR, CLOSED, POI, rankAt } from './map.js';
 import { h, ic, arrow, pointer, vehicle, trailName, swatch, numbers, mixBar, notes, fits, elevation, turnList, toggle, radios, toast, hideToast, readGPX, vehicleNoun, clock } from './ui.js';
-import { Locator, Guide, Recorder } from './guide.js';
+import { Locator, Guide, Recorder, awake } from './guide.js';
+import { Live, Compass } from './live.js';
+import { markTracts } from './tracts.js';
 
 const $ = (id) => document.getElementById(id);
 const { miles, duration, feet, MI, HOME, VEHICLES } = E;
@@ -15,7 +17,7 @@ const DEFAULTS = {
   veh: 'sxs', plated: false, unconfirmed: false, onlySingle: false, lessPrivate: false,
   range: { sxs: 100, truck: 300, bike: 70 },
   base: 'sat', priv: true, wild: true, other: false, places: true, labels: true, hideKinds: [],
-  voice: true, style: 'trail', every: false, view: null
+  voice: true, style: 'trail', every: false, live: true, view: null
 };
 const set = { ...DEFAULTS };
 try {
@@ -221,7 +223,7 @@ const head = (title) => h('div', { class: 'vhead' }, h('h2', {}, title), h('butt
 function render(top = false) {
   const box = $('views');
   const y = box.scrollTop;
-  const screens = { layers: layersView, vehicle: vehicleView, search: searchView, info: infoView, export: exportView, detail: detailView, offline: offlineView, rules: rulesView };
+  const screens = { layers: layersView, vehicle: vehicleView, search: searchView, info: infoView, export: exportView, detail: detailView, offline: offlineView, rules: rulesView, where: whereView };
   const tabs = { route: routeView, explore: exploreView, build: buildView, saved: savedView };
   const view = (S.over ? screens[S.over] : tabs[S.tab])();
   view.classList.add('view');
@@ -325,9 +327,9 @@ function mapKey() {
     v === 'all' ? row(swatch('foot', true), 'Hiking or bike path') : null,
     v === 'all' ? row(h('i', { class: 'sw dash', style: `--c:${CLOSED}` }), 'Closed to motor vehicles') : null,
     v !== 'truck' ? row(box('#21e39a'), 'Needles off-highway street') : null,
-    row(box('rgba(255,212,0,.75)'), 'Private land'),
-    row(box('repeating-linear-gradient(135deg,#ffd400 0 3px,rgba(255,212,0,.25) 3px 7px)'), 'Unclassified, usually private'),
-    row(box('rgba(192,21,21,.22)', 'border:1.5px dashed #e5483a;box-shadow:none'), v === 'sxs' ? 'Closed to side-by-sides' : bike && v === 'bike' ? 'Closed to dirt bikes' : 'Wilderness, no motor vehicles')));
+    row(box('rgba(255,212,0,.75)'), 'Large private tract'),
+    row(box('rgba(192,21,21,.22)', 'border:1.5px dashed #e5483a;box-shadow:none'), v === 'sxs' ? 'Closed to side-by-sides' : bike && v === 'bike' ? 'Closed to dirt bikes' : 'Wilderness, no motor vehicles'),
+    row(ic('gate'), 'Gate')));
 }
 
 /* ----------------------------------------------------- point to point tab */
@@ -364,6 +366,14 @@ function planRoute(fit) {
       const pair = S.net.snapPair(r.a, r.b, p, opts);
       const path = pair.a ? S.net.leg(pair.a, pair.b, p) : null;
       r.all[style] = path ? { path, p, pair, sum: S.net.summary(path, p) } : { fail: pair };
+    }
+    /* Each style weighs pavement its own way, so one can beat another at its own game. Keep the names true. */
+    const found = Object.values(r.all).filter((x) => x.path);
+    for (const [style, by] of [['short', (x) => x.path.len], ['fast', (x) => x.sum.sec]]) {
+      const own = r.all[style];
+      if (!own.path) continue;
+      const best = found.reduce((a, b) => (by(b) < by(a) - 1 ? b : a), own);
+      if (best !== own) r.all[style] = { ...best, p: own.p };
     }
     const pick = r.all[set.style];
     if (pick.path) {
@@ -443,9 +453,11 @@ function useMyLocation(key) {
       return;
     }
     if (ready()) setEnd(key, p.lon, p.lat, 'My location');
-  }, (text) => {
+  }, (text, code) => {
     stop();
-    toast(text);
+    hideToast();
+    if (code === 1 || code == null) open('where');
+    else toast(text);
   });
 }
 
@@ -988,7 +1000,7 @@ function vehicleView() {
   }
   if (v === 'all') list.push(toggle('Include unconfirmed single track in routes', 'Dashed trails: nobody has mapped them as open to motorcycles.', set.unconfirmed, change('unconfirmed')));
   if (v === 'sxs' || v === 'bike') list.push(toggle('Plated for paved roads', 'Street-legal, with a license plate. Off: routes stay off pavement where they can and flag it where they can\'t. Needles off-highway streets are fine either way.', set.plated, change('plated')));
-  list.push(toggle('Prefer public land', 'Goes around private land and roads marked private when there is another way. Never blocks them.', set.lessPrivate, change('lessPrivate')));
+  list.push(toggle('Prefer public land', 'Goes around large private tracts and roads marked private when there is another way. Never blocks them.', set.lessPrivate, change('lessPrivate')));
   if (v !== 'all') {
     const box = h('input', { type: 'number', inputmode: 'numeric', min: 10, max: 900, value: set.range[v], id: 'range', onchange: (e) => {
       const n = Math.max(10, Math.min(900, Math.round(+e.target.value) || E.VEHICLES[v].range));
@@ -1022,13 +1034,19 @@ function layersView() {
   return h('div', {}, head('Map layers'),
     radios(Object.entries(BASES).map(([id, b]) => [id, b.label, h('small', {}, b.note)]), set.base, (v) => { setBase(v); render(); }, 'basegrid', 'Base map'),
     h('div', {},
-      toggle('Private land', 'Yellow from BLM records. Hatched areas are unclassified and usually private.', set.priv, (v) => { setLand(v); }, 'yel'),
+      toggle('Live location', 'Your dot moves as you do. Tap the arrow button to keep the map on you, and again to turn it the way you face.', live.mode !== 'off', (on) => {
+        set.live = on;
+        keep();
+        if (on) live.start({ go: true });
+        else live.stop();
+      }),
+      toggle('Large private tracts', 'Yellow: big, empty land that looks public but isn\'t, from BLM records. Towns and small parcels aren\'t marked.', set.priv, (v) => { setLand(v); }, 'yel'),
       toggle('Closed areas', 'Wilderness, and parks that bar your vehicle', set.wild, flip('wild', 'wild')),
       toggle('Other land', 'Reservations, refuge, parks, state land', set.other, flip('other', 'other')),
-      toggle('Fuel, camps, mines and places', null, set.places, flip('places', 'places')),
+      toggle('Fuel, camps, gates and places', null, set.places, flip('places', 'places')),
       toggle('Trail names', null, set.labels, flip('labels', 'labels')),
       toggle('3D terrain', null, S.terrain, (v) => { S.terrain = v; map.setTerrain(v); })),
-    h('div', { class: 'group' }, h('h3', {}, 'Trail types'), legend.map(([k, label]) => h('label', { class: 'opt' }, swatch(k, k === 'foot'), h('span', { class: 'grow' }, label), h('input', { type: 'checkbox', role: 'switch', checked: !set.hideKinds.includes(k), onchange: (e) => {
+    h('div', { class: 'group' }, h('h3', {}, 'Trail types'), legend.map(([k, label]) => h('label', { class: 'opt' }, swatch(k, k === 'foot' || k === 'access'), h('span', { class: 'grow' }, label), h('input', { type: 'checkbox', role: 'switch', checked: !set.hideKinds.includes(k), onchange: (e) => {
       set.hideKinds = e.target.checked ? set.hideKinds.filter((x) => x !== k) : [...set.hideKinds, k];
       keep();
       applyFilter();
@@ -1193,8 +1211,10 @@ function infoView() {
     const w = net.way(i.e);
     const t = net.tagsOf(i.e);
     const said = ['access', 'motor_vehicle', 'vehicle', 'ohv', 'atv', 'utv', 'side_by_side', 'motorcar', 'motorcycle'].some((k) => t[k]);
-    if (!said && ['trail', 'dirt', 'access'].includes(w.k) && !(i.land && i.land.wild)) kids.push(h('p', { class: 'hint' }, 'Nobody has mapped any limits on this one, so it counts as open. Signs on the ground have the last word.'));
-    kids.push(h('p', { class: 'hint' }, 'Something wrong? ', h('a', { href: `https://www.openstreetmap.org/way/${net.wId[net.eW[i.e]]}`, target: '_blank', rel: 'noopener' }, 'Fix it on OpenStreetMap'), '.'));
+    if (t.src === 'blm') kids.push(h('p', { class: 'hint' }, `From BLM's route inventory, which lists it as open to ${w.k === 'single' ? 'motorcycles' : 'motor vehicles'}. OpenStreetMap doesn't have it.`));
+    else if (t.src === 'traced') kids.push(h('p', { class: 'hint' }, `Traced from satellite images in December 2026. Nobody has recorded who may use it, so signs and gates have the last word.${/railroad/i.test(w.name) ? ' The strip beside the tracks usually belongs to the railroad.' : ''}`));
+    else if (!said && ['trail', 'dirt', 'access'].includes(w.k) && !(i.land && i.land.wild)) kids.push(h('p', { class: 'hint' }, 'Nobody has mapped any limits on this one, so it counts as open. Signs on the ground have the last word.'));
+    if (!t.src) kids.push(h('p', { class: 'hint' }, 'Something wrong? ', h('a', { href: `https://www.openstreetmap.org/way/${net.wId[net.eW[i.e]]}`, target: '_blank', rel: 'noopener' }, 'Fix it on OpenStreetMap'), '.'));
   }
   return h('div', {}, head(title), kids);
 }
@@ -1271,11 +1291,11 @@ function rulesView() {
   return h('div', {}, head('Local rules'),
     part('Riding Needles streets', 'Since June 2026 the city has 9.2 miles of streets open to off-highway vehicles, marked mint green on this map. Marina Drive from Rio Buena Vista meets that network at River Road; Marina Drive itself is not part of it. On network streets: daylight only, 35 mph or less, with a driver\'s license, insurance and an OHV sticker. Follow the posted Begin and End signs. ', link('https://cityofneedles.com/community/tourism-area-recreation/off-highway-motor-vehicle/', 'City of Needles')),
     part('Stickers by state', 'California needs an OHV sticker, or a nonresident permit if your machine is registered in Arizona. Arizona needs its own OHV decal, including for visitors. ', link('https://ohv.parks.ca.gov/', 'California permits'), ' and ', link('https://azstateparks.com/OHV', 'Arizona decals'), '.'),
-    part('Private land', 'Yellow areas come from the BLM\'s national ownership map. It is good to a few dozen feet, not a survey. Routes cross private land without blocking you, and tell you how much. Fences, signs and owners have the last word.'),
+    part('Private land', 'Yellow marks big, empty private tracts that are easy to mistake for public land: two square miles or more, with hardly any streets. They come from BLM\'s ownership map, which is not a survey. Towns, small parcels and land BLM hasn\'t classified aren\'t marked. Routes cross yellow without blocking you, and tell you how much. Fences, signs and owners have the last word.'),
     part('Wilderness', 'Sixteen wilderness areas touch this circle, including Dead Mountains, Chemehuevi Mountains and Warm Springs. No motor vehicles in any of them. Some legal roads run in narrow slots between them.'),
     part('Reservations', 'Much of the river valley north of Needles is the Fort Mojave Reservation, and the Chemehuevi Reservation is on the river to the south. Ask the tribe before leaving public roads.'),
     part('Parks and the refuge', 'Side-by-sides are banned from Mojave National Preserve, in the northwest of this map, even with plates. Dirt bikes there must be street-legal. Lake Mead National Recreation Area and Havasu National Wildlife Refuge allow street-legal vehicles only. These areas turn red when your vehicle isn\'t allowed, and routes go around them. ', link('https://www.nps.gov/moja/learn/management/laws-and-policies.htm', 'Preserve rules'), ' and ', link('https://www.fws.gov/refuge/havasu/visit-us/rules-policies', 'refuge rules'), '.'),
-    part('How sure is the map?', 'Trails come from OpenStreetMap, which volunteers keep up to date. Washes move, gates get locked and routes close. BLM signs on the ground beat this map. Carry water and tell someone your route.'));
+    part('How sure is the map?', 'Trails come from OpenStreetMap, which volunteers keep up to date, and from BLM\'s own inventory of open routes. The access roads beside the railroad south of Needles were traced from satellite images. Washes move, gates get locked and routes close. BLM signs on the ground beat this map. Carry water and tell someone your route.'));
 }
 
 /* --------------------------------------------------------------- guidance */
@@ -1316,8 +1336,7 @@ function startGuide(cur) {
       return null;
     },
     onEnd: () => {
-      map.on.drag = null;
-      if (!locating) map.setYou(null);
+      if (live.mode === 'off') map.setYou(null);
       refresh(true);
       raise('half');
     }
@@ -1331,46 +1350,46 @@ function startGuide(cur) {
   g.start();
 }
 
-/* ---------------------------------------------------------- my location */
+/* -------------------------------------------------------- live location */
 
-let locating = false;
-function showMe() {
-  if (locating) return;
-  locating = true;
-  $('b-locate').classList.add('on');
-  let first = true;
-  gps.on('dot', (p) => {
-    map.setYou(p);
-    if (!first || guiding()) return;
-    first = false;
-    if (E.inRegion(p.lon, p.lat, 15000)) map.go(p.lon, p.lat, Math.max(14, map.zoom));
-    else {
-      toast(`You are ${Math.round(E.dist(p.lon, p.lat, HOME.lon, HOME.lat) / MI)} miles from ${HOME.name}, outside this map.`);
-      hideMe();
-    }
-  }, (text, code) => {
-    toast(text);
-    if (code === 1 || code == null) hideMe();
-  });
-}
-function hideMe() {
-  locating = false;
-  gps.off('dot');
-  map.setYou(null);
-  $('b-locate').classList.remove('on');
-}
-function locateButton() {
-  if (!locating) {
-    showMe();
-    return;
+const LOCATE = { off: 'Show my location', wait: 'Finding you', free: 'Follow my location', follow: 'Turn the map the way I face', heading: 'Keep north at the top' };
+const compass = new Compass(() => live.turned());
+const live = new Live({
+  map, gps, compass,
+  busy: () => guiding(),
+  say: (kind, far) => {
+    if (kind === 'blocked') open('where');
+    else toast(kind === 'away' ? `You are ${far} miles from ${HOME.name}, outside this map.` : 'Still looking for GPS. It works best under open sky.');
+  },
+  onMode: (mode) => {
+    const b = $('b-locate');
+    b.dataset.mode = mode;
+    b.setAttribute('aria-label', LOCATE[mode]);
+    b.querySelector('use').setAttribute('href', mode === 'heading' ? '#i-heading' : '#i-locate');
+    /* turning with you is for riding, so the screen stays on */
+    if (mode === 'heading') awake.want('live');
+    else awake.drop('live');
+    if (S.over === 'layers') render();
   }
-  const p = gps.last;
-  if (!p) return;
-  const c = map.map.project([p.lon, p.lat]);
-  const o = map.offset();
-  const mid = [map.el.clientWidth / 2 + o[0], map.el.clientHeight / 2 + o[1]];
-  if (Math.hypot(c.x - mid[0], c.y - mid[1]) < 40) hideMe();
-  else map.go(p.lon, p.lat, Math.max(14, map.zoom));
+});
+
+/** Put the dot on screen and stay with it. */
+function showMe() {
+  if (live.mode === 'off') live.start({ go: true });
+  else if (live.mode === 'free') live.tap();
+}
+
+/** What to do when the phone won't share its location. */
+function whereView() {
+  const step = (...text) => h('li', {}, h('span', {}, ...text));
+  return h('div', {}, head('Turn on location'),
+    h('p', { class: 'hint' }, 'This device isn\'t sharing its location with Rio 35, so the map can\'t show where you are.'),
+    h('ol', { class: 'steps' },
+      step('Open ', h('b', {}, 'Settings'), ', then ', h('b', {}, 'Privacy & Security'), ', then ', h('b', {}, 'Location Services'), '. Make sure it\'s on.'),
+      step('Tap ', h('b', {}, 'Safari Websites'), ' in the list and choose ', h('b', {}, 'While Using the App'), '.'),
+      step('Come back here and try again. If it asks, tap ', h('b', {}, 'Allow'), '.')),
+    h('div', { class: 'btns fill' }, h('button', { class: 'btn main', onclick: () => { closeOver(); live.start({ go: true }); } }, ic('locate'), 'Try again')),
+    h('p', { class: 'hint' }, 'Still nothing? Open this page in Safari, tap the page menu beside the address, then Website Settings, and set Location to Allow.'));
 }
 
 /* --------------------------------------------------------------- loading */
@@ -1398,8 +1417,8 @@ async function loadTrails(how = Data.load) {
     S.net = new E.Network(pack);
     map.setTrails(S.net.toGeoJSON());
     map.setNeedles(S.net.needlesLines());
-    map.setPlaces(S.net.poi);
-    if (S.land) S.net.useLand(S.land);
+    map.setPlaces([...S.net.poi, ...S.net.gates()]);
+    joinLand();
     say('trails', null);
     refresh();
     if (!S.net.poi.length && navigator.onLine !== false) {
@@ -1407,7 +1426,7 @@ async function loadTrails(how = Data.load) {
       Data.addPlaces(pack).then((poi) => {
         if (S.net !== net) return;
         net.poi = poi;
-        map.setPlaces(poi);
+        map.setPlaces([...poi, ...net.gates()]);
       }).catch(() => {});
     }
     return true;
@@ -1422,14 +1441,26 @@ async function loadTrails(how = Data.load) {
     return false;
   }
 }
+/** Trails and land arrive in either order. Once both are here, work out what each says about the other. */
+let landPack = null;
+function joinLand() {
+  if (!S.net || !S.land) return;
+  if (!S.land.tracts) {
+    landPack = markTracts(landPack, S.net);
+    S.land = new E.Land(landPack);
+    map.setLand(S.land.toGeoJSON());
+    Data.kv.set('land', landPack).catch(() => {});
+  }
+  S.net.useLand(S.land);
+}
 async function loadLand(how = Data.load) {
   try {
-    const pack = await how('land', (v) => say('land', { text: 'Getting land ownership', v }));
-    S.land = new E.Land(pack);
+    landPack = await how('land', (v) => say('land', { text: 'Getting land ownership', v }));
+    S.land = new E.Land(landPack);
     map.setLand(S.land.toGeoJSON());
     say('land', null);
     if (S.net) {
-      S.net.useLand(S.land);
+      joinLand();
       refresh();
     }
   } catch (e) {
@@ -1438,7 +1469,7 @@ async function loadLand(how = Data.load) {
       say('land', null);
       return;
     }
-    say('land', { text: 'Land ownership didn\'t load, so private land isn\'t marked.', retry: () => loadLand(how) });
+    say('land', { text: 'Land ownership didn\'t load, so private tracts aren\'t marked.', retry: () => loadLand(how) });
   }
 }
 async function refreshData() {
@@ -1450,13 +1481,46 @@ async function refreshData() {
   toast('Trails and land ownership are up to date.');
 }
 
+/* ------------------------------------------------------------ new versions */
+
+let worker = null;
+let looked = 0;
+
+/** A new version downloads in the background and waits. Offer it, but never in the middle of a ride. */
+function offerUpdate() {
+  if (!worker.waiting || !navigator.serviceWorker.controller) return; // nothing newer, or the very first visit
+  if (guiding() || recorder.on) {
+    setTimeout(offerUpdate, 60000);
+    return;
+  }
+  toast('A new version of Rio 35 is ready.', 'Restart', () => {
+    navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+    if (worker.waiting) worker.waiting.postMessage('take over');
+    else location.reload();
+  }, 15000);
+}
+async function checkForUpdate() {
+  if (!worker) return;
+  looked = Date.now();
+  await worker.update().catch(() => {}); // no signal: there will be another time
+}
+async function keepUpToDate() {
+  worker = await navigator.serviceWorker.register('sw.js');
+  looked = Date.now();
+  worker.addEventListener('updatefound', () => {
+    const next = worker.installing;
+    next.addEventListener('statechange', () => next.state === 'installed' && offerUpdate());
+  });
+  offerUpdate();
+}
+
 /* ----------------------------------------------------------------- start */
 
 const guiding = () => document.body.classList.contains('guiding');
 
 function onTap(lon, lat, point) {
   if (guiding()) return;
-  if (S.over === 'layers' || S.over === 'vehicle' || S.over === 'rules' || S.over === 'search') {
+  if (['layers', 'vehicle', 'rules', 'search', 'where'].includes(S.over)) {
     if (!wide.matches) {
       closeOver();
       return;
@@ -1522,11 +1586,20 @@ async function boot() {
   $('b-search').onclick = () => openSearch('go');
   $('b-land').onclick = () => {
     setLand(!set.priv);
-    toast(set.priv ? 'Private land is highlighted in yellow.' : 'Private land highlight is off. Routes still mention it.');
+    toast(set.priv ? 'Yellow marks large private tracts.' : 'Yellow is off. Routes still mention large private tracts.');
     if (S.over === 'layers') render();
   };
-  $('b-locate').onclick = locateButton;
-  $('b-north').onclick = () => map.map.easeTo({ bearing: 0, pitch: S.terrain ? map.map.getPitch() : 0, duration: 400 });
+  $('b-locate').onclick = () => {
+    if (live.mode === 'off') {
+      set.live = true;
+      keep();
+    }
+    live.tap();
+  };
+  $('b-north').onclick = () => {
+    if (live.mode === 'heading') live.tap();
+    else map.map.easeTo({ bearing: 0, pitch: S.terrain ? map.map.getPitch() : 0, duration: 400 });
+  };
   $('file').onchange = (e) => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -1538,6 +1611,8 @@ async function boot() {
 
   Object.assign(map.on, {
     tap: onTap,
+    drag: (fingers) => fingers > 1 || live.pause(), // a pinch only zooms
+    steer: () => live.pause(),
     hold: (lon, lat) => {
       if (guiding() || !ready()) return;
       if (navigator.vibrate) navigator.vibrate(12);
@@ -1587,6 +1662,19 @@ async function boot() {
   map.show('places', set.places);
   map.show('labels', set.labels);
 
+  if (set.live) {
+    live.start({ go: true, quiet: true });
+    document.addEventListener('pointerdown', () => live.hold(), { once: true, capture: true });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      live.sleep();
+      return;
+    }
+    live.wake();
+    if (Date.now() - looked > 36e5) checkForUpdate(); // a Home Screen app can stay open for days
+  });
+
   let timer = null;
   window.addEventListener('resize', () => {
     clearTimeout(timer);
@@ -1624,10 +1712,10 @@ async function boot() {
 
   loadTrails();
   loadLand();
-  if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Offline support is off', e));
+  if ('serviceWorker' in navigator && window.isSecureContext) keepUpToDate().catch((e) => console.warn('Offline support is off', e));
 }
 
 boot();
 
 /* for the automated tests */
-window.rio35 = { S, set, map, E, gps };
+window.rio35 = { S, set, map, E, gps, live, checkForUpdate };

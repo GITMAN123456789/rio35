@@ -80,7 +80,7 @@ export function trailName(text) {
   return h('span', { class: 'name' }, h('span', {}, t));
 }
 
-export const swatch = (kind, dash = false) => h('i', { class: `sw${dash ? ' dash' : ''}`, style: `--c:${TRAIL_COLOR[kind]};background:${TRAIL_COLOR[kind]}` });
+export const swatch = (kind, dash = false) => h('i', { class: `sw${dash ? ' dash' : ''}${kind === 'access' ? ' cased' : ''}`, style: `--c:${TRAIL_COLOR[kind]};background:${TRAIL_COLOR[kind]}` });
 export const clock = (d) => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 /* ---- the numbers ---- */
@@ -116,17 +116,9 @@ export function notes(sum, { veh, range, routed = false, now = new Date() }, par
   }
   if (sum.unconfirmed > big) add('red', 'warn', `${miles(sum.unconfirmed)} of unconfirmed single track.`, 'Nobody has mapped it as open to motorcycles. Check the signs before you ride it.');
 
-  const priv = (L.private || 0) + (L.unclear || 0);
-  const road = ((sum.landRoad || {}).private || 0) + ((sum.landRoad || {}).unclear || 0);
-  const box = h('i', { class: 'sw box' });
-  if (priv > big || sum.privRoad > big) {
-    const parts = [];
-    if (priv > big && (L.unclear || 0) > big) parts.push(`BLM lists ${L.unclear > priv * 0.95 ? 'it' : `${miles(L.unclear)} of that`} as unclassified, which here usually means private.`);
-    if (sum.privRoad > big) parts.push(priv > big ? `${miles(sum.privRoad)} follows roads marked private.` : 'Nothing is blocked. Respect signs and gates.');
-    if (priv > big) parts.push('Nothing is blocked. Respect signs, gates and owners.');
-    add('yellow', box, priv > big ? `${miles(priv)} of trail on private land.` : `${miles(sum.privRoad)} on roads marked private.`, parts.join(' '));
-  } else if (road > big) add('', box, '', `Public roads on this route pass through ${miles(road)} of private land.`);
-
+  if (sum.open > big) add('yellow', h('i', { class: 'sw box' }), `${miles(sum.open)} through large private tracts.`, 'Nothing is blocked. Respect signs, gates and owners.');
+  if (sum.privRoad > big) add('', 'info', `${miles(sum.privRoad)} on roads marked private.`, 'Nothing is blocked. Respect signs and gates.');
+  if (sum.traced > big) add('', 'info', `${miles(sum.traced)} on roads traced from satellite images.`, 'They are not in any public record. Signs and gates have the last word.');
   if (L.tribal > big) add('', 'info', `${miles(L.tribal)} of trail on tribal land.`, 'Get permission from the tribe before you ride it.');
   const barred = Object.keys(sum.banned || {});
   if (L.refuge > big && !barred.some((n) => /Refuge/.test(n))) add('', 'info', `${miles(L.refuge)} of trail in Havasu National Wildlife Refuge.`, 'Street-legal vehicles only. Stay on the designated roads.');
@@ -244,12 +236,12 @@ export function radios(items, value, onpick, cls, label) {
 /* ---- toast ---- */
 
 let toastTimer = null;
-export function toast(text, action = null, onAction = null) {
+export function toast(text, action = null, onAction = null, ms = action ? 7000 : Math.max(2600, text.length * 60)) {
   const el = document.getElementById('toast');
   el.replaceChildren(h('span', {}, text), action ? h('button', { onclick: () => { el.classList.remove('on'); onAction(); } }, action) : '');
   el.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), action ? 7000 : Math.max(2600, text.length * 60));
+  toastTimer = setTimeout(() => el.classList.remove('on'), ms);
 }
 export const hideToast = () => document.getElementById('toast').classList.remove('on');
 

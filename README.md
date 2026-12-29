@@ -16,17 +16,19 @@ Open the address in Safari, tap Share, then Add to Home Screen. Allow location w
 
 ## Keeping it current
 
-The Publish workflow runs once a month and fetches fresh trails and land ownership. To do it sooner, run it from the Actions tab. After changing any app file, run `node scripts/stamp.mjs` so phones pick up the new version.
+The Publish workflow runs once a month. It fetches fresh trails, BLM routes and land ownership, fills OpenStreetMap's gaps from BLM's inventory, and works out which private tracts to mark. To do it sooner, run it from the Actions tab. After changing any app file, run `node scripts/stamp.mjs` so phones pick up the new version.
 
-If a trail is missing or wrong, fix it on [OpenStreetMap](https://www.openstreetmap.org). It shows up here after the next update.
+If a trail is missing or wrong, fix it on [OpenStreetMap](https://www.openstreetmap.org). It shows up here after the next update, and replaces any gap filler in the same place.
 
 ## Where the information comes from
 
 | What | Source |
 | --- | --- |
 | Trails, roads, gates, places | OpenStreetMap contributors, ODbL |
+| Open routes OpenStreetMap lacks | BLM Ground Transportation Linear Features |
+| Access roads by the railroad south of Needles | Traced from satellite images, in `js/traced.js` |
 | Satellite images | Esri World Imagery; USGS for offline use |
-| Land ownership | BLM Surface Management Agency |
+| Land ownership | BLM Surface Management Agency. Yellow marks private tracts of 2 square miles or more with few streets |
 | Wilderness | Wilderness Connect |
 | Elevation | AWS Terrain Tiles (USGS) |
 | Needles off-highway streets | City of Needles, network adopted September 2025 |

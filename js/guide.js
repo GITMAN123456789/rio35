@@ -15,7 +15,7 @@ export class Locator {
   on(name, fn, fail = () => {}) {
     this.watchers.set(name, { fn, fail });
     if (this.id == null) this.#run();
-    else if (this.last) fn(this.last);
+    else if (this.last && Date.now() - this.last.t < 15000) fn(this.last);
   }
   off(name) {
     this.watchers.delete(name);
@@ -44,12 +44,14 @@ export class Locator {
         for (const w of [...this.watchers.values()]) w.fn(now);
       },
       (e) => {
-        const text = e.code === 1 ? 'Location is off for this app. On iPhone or iPad: Settings, Privacy & Security, Location Services, Safari Websites, While Using.' : e.code === 2 ? 'No GPS fix yet. Move into the open.' : null;
+        /* parked, a phone can go quiet for a while: that isn't a lost signal */
+        if (e.code === 3 && this.last && Date.now() - this.last.t < 120000) return;
+        const text = e.code === 1 ? 'Location is off for this app.' : 'No GPS fix yet. Move into the open.';
         if (e.code === 1) {
           navigator.geolocation.clearWatch(this.id);
           this.id = null;
         }
-        if (text) for (const w of [...this.watchers.values()]) w.fail(text, e.code);
+        for (const w of [...this.watchers.values()]) w.fail(text, e.code);
       },
       { enableHighAccuracy: true, maximumAge: 1000, timeout: 25000 }
     );
@@ -58,7 +60,7 @@ export class Locator {
 
 /* ---- keep the screen on ---- */
 
-const awake = {
+export const awake = {
   users: new Set(),
   lock: null,
   async take() {
@@ -119,6 +121,7 @@ export class Guide {
     awake.want('guide');
     if (this.voice) say('Guidance started.');
     this.#render(null, null);
+    this.before = this.map.on.drag;
     this.map.on.drag = () => {
       this.follow = false;
       this.#buttons();
@@ -136,7 +139,7 @@ export class Guide {
     document.body.classList.remove('guiding');
     this.root.hidden = true;
     this.root.replaceChildren();
-    this.map.on.drag = null;
+    this.map.on.drag = this.before;
     this.map.level();
     this.onEnd();
   }

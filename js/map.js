@@ -8,14 +8,14 @@ export const TRAIL_COLOR = {
   hwy: '#ffffff',
   road: '#e4e4e4',
   dirt: '#ffe2b3',
-  access: '#d7d2ca',
+  access: '#ffe9c9',
   trail: '#ff7d1a',
   single: '#38e6ff',
   foot: '#a6e887',
   aisle: '#c9c9c9',
   race: '#ff9ad5'
 };
-const CASE_COLOR = { hwy: '#2a2a2a', road: '#4c4c4c', dirt: '#5e3c10', access: '#4c463e', trail: '#3d1d00', single: '#02404a', foot: '#1f3d12', aisle: '#555555', race: '#5c1440' };
+const CASE_COLOR = { hwy: '#2a2a2a', road: '#4c4c4c', dirt: '#5e3c10', access: '#4d3a20', trail: '#3d1d00', single: '#02404a', foot: '#1f3d12', aisle: '#555555', race: '#5c1440' };
 export const BRANCH_COLOR = ['#1f78ff', '#0fa968', '#8a5cf6', '#e5484d', '#00a3a3', '#7a6a5a'];
 export const ROUTE_COLOR = '#ff2d9b';
 const PRIVATE = '#ffd400';
@@ -35,12 +35,14 @@ export const BASES = {
 };
 
 /* Which classes of road are drawn at a zoom. Snapping uses the same table, so taps match what you see. */
-const RANK_ZOOM = [0, 0, 0, 7, 9, 12, 14]; // whole numbers: the map filters by tile zoom
+const RANK_ZOOM = [0, 0, 0, 7, 9, 11, 12, 14]; // whole numbers: the map filters by tile zoom
 export const rankAt = (zoom) => {
   let r = 1;
   for (let i = 1; i < RANK_ZOOM.length; i++) if (Math.floor(zoom) >= RANK_ZOOM[i]) r = i;
   return r;
 };
+
+const GLIDE = 900; // milliseconds for the live dot, and the map under it, to reach a new fix
 
 const empty = () => ({ type: 'FeatureCollection', features: [] });
 const line = (coords, properties = {}) => ({ type: 'Feature', properties, geometry: { type: 'LineString', coordinates: coords } });
@@ -52,7 +54,7 @@ const WIDTH = {
   hwy: [1.7, 3, 5.5, 10],
   road: [0.6, 1.4, 3, 8],
   dirt: [0.9, 2.1, 3.6, 7],
-  access: [0.4, 1.1, 2.4, 5],
+  access: [0.5, 1.6, 3, 5.5],
   trail: [0.9, 2.3, 4, 7],
   single: [1, 2.1, 3.2, 5],
   foot: [0.5, 1.2, 2, 3.5],
@@ -81,6 +83,8 @@ export const POI = {
   mine: { label: 'Mine: keep out of openings', d: 'M5 19 15 9M11 5.500c4 0 7 3 7.500 7.500M9 7.500 16.500 15' },
   history: { label: 'Historic site', d: 'M4 9.500 12 5l8 4.500zM6 10v8M10 10v8M14 10v8M18 10v8M4 19.500h16' },
   ramp: { label: 'Boat ramp', d: 'M4 13h16l-2.500 4h-11zM8 13V7l6 2.500M3.500 20.500c2-1 4-1 6 0s4 1 6 0 3.500-1 5 0' },
+  gate: { label: 'Gate', d: 'M4.500 5v14.500M19.500 5v14.500M4.500 8.500h15M4.500 16h15M4.500 16l15-7.500' },
+  locked: { label: 'Gate, marked locked or private', d: 'M7 11V8.500a5 5 0 0 1 10 0V11M5.500 11h13v8.500h-13z' },
   trailhead: { label: 'Trailhead or staging area', d: 'M12 21V4M12 5.500h6l2 2-2 2h-6zM12 11.500H6.500l-2 2 2 2H12z' }
 };
 
@@ -104,20 +108,6 @@ function badge(d, bg, fg) {
   g.lineJoin = g.lineCap = 'round';
   g.stroke(new Path2D(d));
   return g.getImageData(0, 0, 60, 60);
-}
-function hatch() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 24;
-  const g = c.getContext('2d');
-  g.strokeStyle = 'rgba(255,212,0,.85)';
-  g.lineWidth = 3;
-  for (const o of [-24, 0, 24]) {
-    g.beginPath();
-    g.moveTo(o - 3, 27);
-    g.lineTo(o + 27, -3);
-    g.stroke();
-  }
-  return g.getImageData(0, 0, 24, 24);
 }
 /** A stretchable route marker: brown post for BLM numbers, white plate for highways. */
 function plate(bg, edge) {
@@ -165,6 +155,9 @@ export class TrailMap {
     this.pins = new Map();
     this.insets = () => ({ top: 80, right: 60, bottom: 220, left: 20 });
     this.base = 'sat';
+    this.you = null;
+    this.fingers = 0;
+    this.quietUntil = 0;
   }
 
   async start(view, base = 'sat') {
@@ -216,7 +209,8 @@ export class TrailMap {
     this.#taps();
     map.on('move', () => this.on.move && this.on.move());
     map.on('moveend', () => this.on.moveend && this.on.moveend());
-    map.on('dragstart', () => this.on.drag && this.on.drag());
+    map.on('dragstart', () => this.on.drag && this.on.drag(this.fingers));
+    map.on('zoomstart', (e) => e.originalEvent && this.#hush(700));
     map.on('error', (e) => {
       if (e.sourceId === 'sat' && this.on.tileError) this.on.tileError();
     });
@@ -238,7 +232,6 @@ export class TrailMap {
     src('land', { tolerance: 0.3 });
     src('places');
 
-    map.addImage('hatch', hatch(), { pixelRatio: 2 });
     map.addImage('chevron', chevron(), { pixelRatio: 2.4 });
     for (const [id, bg, edge] of [['plate-blm', '#4c2f16', 'rgba(255,255,255,.75)'], ['plate-hwy', '#ffffff', '#21170e']]) {
       const im = plate(bg, edge);
@@ -257,10 +250,8 @@ export class TrailMap {
     const other = { tribal: '#b78bff', refuge: '#19c5b5', park: '#58b957', state: '#5fb4ff', local: '#d9d9d9', water: '#5a7dff', military: '#ff8a7a' };
     add({ id: 'land-other', type: 'fill', source: 'land', filter: owner(...Object.keys(other)), paint: { 'fill-color': ['match', ['get', 'o'], ...Object.entries(other).flat(), '#fff'], 'fill-opacity': 0.26 } });
     add({ id: 'land-other-line', type: 'line', source: 'land', filter: owner(...Object.keys(other)), paint: { 'line-color': ['match', ['get', 'o'], ...Object.entries(other).flat(), '#fff'], 'line-width': 1.4, 'line-opacity': 0.9 } });
-    add({ id: 'land-private', type: 'fill', source: 'land', filter: owner('private'), paint: { 'fill-color': PRIVATE, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0.42, 14, 0.32, 17, 0.22] } });
-    add({ id: 'land-unclear', type: 'fill', source: 'land', filter: owner('unclear'), paint: { 'fill-color': PRIVATE, 'fill-opacity': 0.16 } });
-    add({ id: 'land-hatch', type: 'fill', source: 'land', filter: owner('unclear'), paint: { 'fill-pattern': 'hatch', 'fill-opacity': 0.55 } });
-    add({ id: 'land-private-line', type: 'line', source: 'land', minzoom: 9, filter: owner('private', 'unclear'), paint: { 'line-color': PRIVATE, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.6, 14, 1.8], 'line-opacity': 0.95 } });
+    add({ id: 'land-private', type: 'fill', source: 'land', filter: owner('open'), paint: { 'fill-color': PRIVATE, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0.42, 14, 0.32, 17, 0.22] } });
+    add({ id: 'land-private-line', type: 'line', source: 'land', filter: owner('open'), paint: { 'line-color': PRIVATE, 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1, 14, 2.2], 'line-opacity': 0.95 } });
     add({ id: 'wild', type: 'fill', source: 'land', filter: owner('wild'), paint: { 'fill-color': '#c01515', 'fill-opacity': 0.13 } });
     add({ id: 'wild-line', type: 'line', source: 'land', filter: owner('wild'), paint: { 'line-color': '#ff5a4a', 'line-width': ['interpolate', ['linear'], ['zoom'], 8, 1, 14, 2.2], 'line-dasharray': [3, 2] } });
 
@@ -287,7 +278,6 @@ export class TrailMap {
     dashed('t-unsure', ['single'], [2, 1.3]);
     solid('t-single', ['single']);
     solid('t-hwy', ['hwy']);
-    add({ id: 't-priv', type: 'line', source: 'trails', minzoom: 11, layout: { 'line-cap': 'butt' }, paint: { 'line-color': PRIVATE, 'line-width': widths([0.4, 0.4, 0.4, 0.4], 0.8), 'line-dasharray': [1.2, 1.6] } });
 
     add({ id: 'ring', type: 'line', source: 'ring', paint: { 'line-color': '#ffffff', 'line-width': 1.6, 'line-opacity': 0.9 } });
 
@@ -317,7 +307,8 @@ export class TrailMap {
     add({ id: 'wild-label', type: 'symbol', source: 'land', minzoom: 9.4, filter: owner('wild'), layout: { 'text-field': ['concat', ['get', 'n'], '\nno motor vehicles'], 'text-font': FONT, 'text-size': 12, 'text-max-width': 9, 'text-padding': 12 }, paint: { ...halo, 'text-color': '#ffc9c2' } });
     add({ id: 'ban-label', type: 'symbol', source: 'land', minzoom: 8.6, filter: ['literal', false], layout: { 'text-field': ['get', 'n'], 'text-font': FONT, 'text-size': 12, 'text-max-width': 9, 'text-padding': 40 }, paint: { ...halo, 'text-color': '#ffc9c2' } });
     add({ id: 'land-other-label', type: 'symbol', source: 'land', minzoom: 9.4, filter: ['all', owner('tribal', 'refuge', 'park'), ['!=', ['get', 'n'], '']], layout: { 'text-field': ['get', 'n'], 'text-font': FONT, 'text-size': 12, 'text-max-width': 9, 'text-padding': 30 }, paint: { ...halo, 'text-color': '#eadcff' } });
-    add({ id: 'poi', type: 'symbol', source: 'places', minzoom: 10, filter: ['!=', ['get', 't'], 'place'], layout: { 'icon-image': ['concat', 'poi-', ['get', 't']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.62, 14, 1], 'icon-padding': 1, 'text-field': ['step', ['zoom'], '', 12.5, ['get', 'n']], 'text-font': FONT, 'text-size': 12.5, 'text-offset': [0, 1.25], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 9, 'symbol-sort-key': ['get', 's'] }, paint: halo });
+    add({ id: 'gate', type: 'symbol', source: 'places', minzoom: 13, filter: ['in', ['get', 't'], ['literal', ['gate', 'locked']]], layout: { 'icon-image': ['concat', 'poi-', ['get', 't']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 16, 0.9], 'icon-padding': 1, 'text-field': ['step', ['zoom'], '', 14.5, ['get', 'n']], 'text-font': FONT, 'text-size': 12.5, 'text-offset': [0, 1.2], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 9 }, paint: halo });
+    add({ id: 'poi', type: 'symbol', source: 'places', minzoom: 10, filter: ['!', ['in', ['get', 't'], ['literal', ['place', 'gate', 'locked']]]], layout: { 'icon-image': ['concat', 'poi-', ['get', 't']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.62, 14, 1], 'icon-padding': 1, 'text-field': ['step', ['zoom'], '', 12.5, ['get', 'n']], 'text-font': FONT, 'text-size': 12.5, 'text-offset': [0, 1.25], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 9, 'symbol-sort-key': ['get', 's'] }, paint: halo });
     add({ id: 'place', type: 'symbol', source: 'places', filter: ['==', ['get', 't'], 'place'], layout: { 'text-field': ['step', ['zoom'], ['case', ['<=', ['get', 's'], 1], ['get', 'n'], ''], 9.5, ['case', ['<=', ['get', 's'], 3], ['get', 'n'], ''], 11.5, ['get', 'n']], 'text-font': FONT, 'text-size': ['interpolate', ['linear'], ['zoom'], 8, ['case', ['<=', ['get', 's'], 1], 14, 12], 14, ['case', ['<=', ['get', 's'], 1], 20, 15]], 'text-max-width': 8, 'text-padding': 4, 'symbol-sort-key': ['get', 's'] }, paint: { ...halo, 'text-halo-width': 2 } });
     add({ id: 'branch-tags', type: 'symbol', source: 'branch-tags', layout: { 'text-field': ['get', 'l'], 'text-font': FONT, 'text-size': 15, 'text-allow-overlap': true, 'text-ignore-placement': true }, paint: { 'text-color': 'rgba(0,0,0,0)' } });
     add({ id: 'here', type: 'fill', source: 'here', paint: { 'fill-color': '#0a7cff', 'fill-opacity': 0.16, 'fill-outline-color': '#0a7cff' } });
@@ -338,6 +329,7 @@ export class TrailMap {
   setLand(geojson) {
     this.#data('land', geojson);
   }
+  /** Rows of [type, name, lon, lat, extra], as in the data file. */
   setPlaces(poi) {
     const size = { city: 0, town: 1, village: 2, hamlet: 3, neighbourhood: 4, suburb: 4, locality: 5 };
     this.#data('places', fc(poi.map(([t, n, lon, lat, extra]) => point(lon, lat, { t, n: t === 'peak' && extra ? `${n}\n${Math.round(extra / 0.3048).toLocaleString('en-US')} ft` : n, s: t === 'place' ? (n === HOME.name ? 1 : (size[extra] ?? 5)) : t === 'fuel' || t === 'water' || t === 'camp' || t === 'trailhead' ? 1 : 3 }))));
@@ -358,7 +350,7 @@ export class TrailMap {
     const visible = ['step', ['zoom'], ['<=', ['get', 'r'], 2], ...RANK_ZOOM.flatMap((z, i) => (i > 2 ? [z, ['<=', ['get', 'r'], i]] : []))];
     const f = (...tests) => ['all', visible, ...tests.filter((x) => x !== true)];
     this.kindsShown = pick(['hwy', 'road', 'dirt', 'access', 'trail', 'single', 'foot', 'aisle', 'race']);
-    map.setFilter('t-case', f(open, has(['hwy', 'road', 'dirt', 'trail', 'single', 'race']), sure === true ? true : ['any', ['!=', ['get', 'k'], 'single'], sure]));
+    map.setFilter('t-case', f(open, has(['hwy', 'road', 'dirt', 'access', 'trail', 'single', 'race']), sure === true ? true : ['any', ['!=', ['get', 'k'], 'single'], sure]));
     map.setFilter('t-road', f(open, has(['road', 'race'])));
     map.setFilter('t-hwy', f(open, has(['hwy'])));
     map.setFilter('t-dirt', f(open, has(['dirt'])));
@@ -370,7 +362,6 @@ export class TrailMap {
     map.setFilter('t-unsure', veh === 'bike' || veh === 'all' ? f(['==', ['get', 'b'], 3], has(['single'])) : ['literal', false]);
     map.setPaintProperty('t-unsure', 'line-opacity', veh === 'bike' && !unconfirmed ? 0.62 : 1);
     map.setFilter('t-context', veh === 'all' ? ['literal', false] : ['all', ['==', ['get', 'k'], 'hwy'], ['<=', ['get', 'r'], 1], ['==', ['get', key], 0]]);
-    map.setFilter('t-priv', f(open, ['has', 'p'], has(['road', 'dirt', 'access', 'trail', 'single'])));
     const named = veh === 'all' ? true : ['any', open, ['==', ['get', 'r'], 1]];
     const lines = has(['hwy', 'road', 'dirt', 'access', 'trail', 'single', 'foot']);
     for (const [id, key] of [['t-label', 'n'], ['t-mark', 'm'], ['t-shield', 'h']]) map.setFilter(id, f(['has', key], named, lines));
@@ -384,10 +375,10 @@ export class TrailMap {
 
   show(group, on) {
     const ids = {
-      private: ['land-private', 'land-unclear', 'land-hatch', 'land-private-line', 't-priv', 'route-priv'],
+      private: ['land-private', 'land-private-line', 'route-priv'],
       wild: ['wild', 'wild-line', 'wild-label', 'ban', 'ban-line', 'ban-label'],
       other: ['land-other', 'land-other-line', 'land-other-label'],
-      places: ['poi', 'place'],
+      places: ['poi', 'gate', 'place'],
       labels: ['t-label', 't-mark', 't-shield'],
       needles: ['needles']
     }[group];
@@ -404,6 +395,7 @@ export class TrailMap {
 
   setTerrain(on) {
     const { map } = this;
+    this.#hush(1000);
     if (on) {
       if (!map.getSource('dem')) map.addSource('dem', { type: 'raster-dem', tiles: [DEM], tileSize: 256, maxzoom: 13, encoding: 'terrarium' });
       map.setTerrain({ source: 'dem', exaggeration: 1.35 });
@@ -481,18 +473,47 @@ export class TrailMap {
     this.pins.set(group, next);
   }
 
+  /** Where you are. The dot glides from fix to fix, and its arrow points the way you face. */
   setYou(pos) {
     if (!pos) {
-      this.setPins('you', []);
+      if (this.you) {
+        cancelAnimationFrame(this.you.frame);
+        this.you.marker.remove();
+      }
+      this.you = null;
       this.#data('here', empty());
       return;
     }
-    this.setPins('you', [{ id: 'you', lon: pos.lon, lat: pos.lat, cls: 'you', html: '<i class="cone"></i><i class="dot"></i>', label: 'You are here' }]);
-    const el = this.pins.get('you').get('you').el;
-    const cone = el.querySelector('.cone');
+    const to = [pos.lon, pos.lat];
+    if (!this.you) {
+      const el = document.createElement('div');
+      el.className = 'pin you';
+      el.innerHTML = '<i class="cone"></i><i class="dot"></i>';
+      el.setAttribute('role', 'img');
+      const marker = new ml.Marker({ element: el, rotationAlignment: 'map', pitchAlignment: 'viewport' }).setLngLat(to).addTo(this.map);
+      el.setAttribute('aria-label', 'You are here');
+      this.you = { marker, el, to, frame: 0 };
+    }
+    const { you } = this;
     const has = pos.heading != null && !Number.isNaN(pos.heading);
-    cone.style.display = has ? '' : 'none';
-    if (has) cone.style.transform = `rotate(${pos.heading - this.map.getBearing()}deg)`;
+    you.el.querySelector('.cone').style.display = has ? '' : 'none';
+    if (has) you.marker.setRotation(pos.heading);
+    if (to[0] === you.to[0] && to[1] === you.to[1]) return;
+    you.to = to;
+    cancelAnimationFrame(you.frame);
+    const from = you.marker.getLngLat();
+    const a = this.map.project(from);
+    const b = this.map.project(to);
+    if (Math.hypot(a.x - b.x, a.y - b.y) > 400 || matchMedia('(prefers-reduced-motion: reduce)').matches) you.marker.setLngLat(to);
+    else {
+      const start = performance.now();
+      const step = (t) => {
+        const k = Math.min(1, Math.max(0, (t - start) / GLIDE));
+        you.marker.setLngLat([from.lng + (to[0] - from.lng) * k, from.lat + (to[1] - from.lat) * k]);
+        if (k < 1) you.frame = requestAnimationFrame(step);
+      };
+      you.frame = requestAnimationFrame(step);
+    }
     this.#data('here', pos.acc > 12 && pos.acc < 4000 ? { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [circle(pos.lon, pos.lat, pos.acc, 48)] } } : empty());
   }
 
@@ -517,6 +538,7 @@ export class TrailMap {
     this.fitBox(b, { max, pad, animate });
   }
   fitBox(b, { max = 15.5, pad = 26, animate = true } = {}) {
+    if (this.on.steer) this.on.steer();
     const i = this.insets();
     const w = this.el.clientWidth;
     const h = this.el.clientHeight;
@@ -525,6 +547,15 @@ export class TrailMap {
     const kx = Math.min(1, (w * 0.72) / (p.left + p.right));
     const ky = Math.min(1, (h * 0.72) / (p.top + p.bottom));
     this.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: { top: p.top * ky, bottom: p.bottom * ky, left: p.left * kx, right: p.right * kx }, maxZoom: max, bearing: this.map.getBearing(), duration: animate ? 700 : 0 });
+  }
+  /** Keep the map on you. Never fights a finger or a zoom in progress. */
+  track(pos, { zoom, bearing, duration = GLIDE } = {}) {
+    if (this.fingers || Date.now() < this.quietUntil) return;
+    if (zoom != null) this.#hush(duration);
+    this.map.easeTo({ center: [pos.lon, pos.lat], offset: this.offset(), duration, easing: (t) => t, ...(zoom != null ? { zoom } : {}), ...(bearing != null ? { bearing } : {}) });
+  }
+  #hush(ms) {
+    this.quietUntil = Date.now() + ms;
   }
   /** Offset that puts a point in the middle of the uncovered part of the map. */
   offset() {
@@ -537,6 +568,7 @@ export class TrailMap {
     this.map.jumpTo({ bearing: 0, pitch: this.map.getTerrain() ? 50 : 0 });
   }
   go(lon, lat, zoom = null) {
+    if (this.on.steer) this.on.steer();
     this.map.easeTo({ center: [lon, lat], zoom: zoom ?? this.map.getZoom(), offset: this.offset(), duration: 700 });
   }
 
@@ -590,6 +622,7 @@ export class TrailMap {
     };
     canvas.addEventListener('touchstart', (e) => {
       stop();
+      this.fingers = e.touches.length;
       /* A second finger-down in the same spot is a zoom, not two points. Judged by the fingers,
          because the click from the first tap can arrive late or not at all. */
       const t = e.touches[0];
@@ -611,6 +644,8 @@ export class TrailMap {
       }
     }, { passive: true });
     const lift = (e) => {
+      if (this.fingers > 1) this.#hush(500); // let a pinch coast to a stop
+      this.fingers = e.touches.length;
       const t = e.changedTouches[0];
       lifted = still && e.timeStamp - began < 400 ? { at: e.timeStamp, x: t.clientX, y: t.clientY } : null;
       still = false;

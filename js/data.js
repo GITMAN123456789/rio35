@@ -1,5 +1,7 @@
 /* Loading and keeping data: bundled file first, then this device, then the live services. */
-import { packOSM, packLand, regionOnly, trailQuery, placeQuery, regionBox, landUrl, OWNER_CODES } from './engine.js';
+import { packOSM, packLand, regionOnly, trailQuery, placeQuery, railQuery, regionBox, inRegion, landUrl, OWNER_CODES } from './engine.js';
+import { fillGaps, blmTags } from './gaps.js';
+import { TRACED_LINES, GATES } from './traced.js';
 
 /* ---- on-device storage ---- */
 
@@ -103,7 +105,68 @@ async function overpass(query, tries = 6) {
   throw last;
 }
 
-export async function fetchTrails(progress = () => {}) {
+/** One answer from a government map server, with patience. */
+async function arcgis(url, tries = 4) {
+  for (let i = 1; ; i++) {
+    try {
+      const j = await getJSON(url, {}, 90000);
+      if (j.error) throw new Error(j.error.message || 'Map service error');
+      return j;
+    } catch (e) {
+      if (i >= tries || navigator.onLine === false) throw e;
+      await wait(1500 * i);
+    }
+  }
+}
+
+/* BLM's inventory of routes. Layers 0 to 3 are the ones open to some kind of motor vehicle. */
+const BLM_ROUTES = 'https://gis.blm.gov/arcgis/rest/services/transportation/BLM_Natl_GTLF_Public_Display/MapServer';
+const BLM_FIELDS = 'OBJECTID,PLAN_ASSET_CLASS,PLAN_OHV_ROUTE_DSGNTN,PLAN_ALLOW_MODE_TRNSPRT,OBSRVE_SRFCE_TYPE,ROUTE_PRMRY_NM,ROUTE_SCNDRY_SPCL_DSGNTN_NM';
+const PAGE = 2000;
+
+async function fetchRoutes(layer, tries) {
+  const b = regionBox();
+  const out = [];
+  for (let offset = 0; ; offset += PAGE) {
+    const j = await arcgis(`${BLM_ROUTES}/${layer}/query?${new URLSearchParams({
+      where: '1=1',
+      outFields: BLM_FIELDS,
+      geometry: [b.w, b.s, b.e, b.n].map((v) => v.toFixed(5)).join(','),
+      geometryType: 'esriGeometryEnvelope',
+      inSR: '4326',
+      outSR: '4326',
+      spatialRel: 'esriSpatialRelIntersects',
+      geometryPrecision: '6',
+      maxAllowableOffset: '0.00001',
+      orderByFields: 'OBJECTID',
+      resultOffset: String(offset),
+      resultRecordCount: String(PAGE),
+      f: 'geojson'
+    })}`, tries);
+    if (!Array.isArray(j.features)) throw new Error('Unexpected answer');
+    for (const f of j.features) {
+      const tags = f.geometry && blmTags(f.properties);
+      if (!tags) continue;
+      const parts = f.geometry.type === 'LineString' ? [f.geometry.coordinates] : f.geometry.coordinates;
+      for (const c of parts) if (c.some(([x, y]) => inRegion(x, y))) out.push({ src: 'blm', tags, c });
+    }
+    if (j.features.length < PAGE) return out;
+  }
+}
+
+/** Railroad tracks, and the places a road can get across them. */
+async function fetchRails(tries) {
+  const j = await overpass(railQuery(regionBox()), tries);
+  const line = (el) => el.geometry.map((g) => [g.lon, g.lat]);
+  const tracks = j.elements.filter((el) => el.type === 'way' && el.geometry);
+  return {
+    rail: tracks.map(line),
+    passes: [...tracks.filter((el) => el.tags && el.tags.bridge && el.tags.bridge !== 'no').map(line), ...j.elements.filter((el) => el.type === 'node').map((el) => [[el.lon, el.lat]])]
+  };
+}
+
+/** OpenStreetMap, with its gaps filled from BLM's inventory and from roads traced off satellite images. */
+export async function fetchTrails(progress = () => {}, { tries } = {}) {
   const b = regionBox();
   const nx = 2;
   const ny = 3;
@@ -113,23 +176,28 @@ export async function fetchTrails(progress = () => {}) {
       jobs.push(trailQuery({ w: b.w + ((b.e - b.w) * i) / nx, e: b.w + ((b.e - b.w) * (i + 1)) / nx, s: b.s + ((b.n - b.s) * j) / ny, n: b.s + ((b.n - b.s) * (j + 1)) / ny }));
     }
   }
+  const steps = jobs.length + 6; // the tracks, four layers of routes, and the places
   const found = [];
   let osm = null;
   let done = 0;
+  const step = (x) => {
+    progress(++done / steps);
+    return x;
+  };
   const run = async () => {
     while (jobs.length) {
       const q = jobs.shift();
-      const j = await overpass(q);
+      const j = await overpass(q, tries);
       osm = (j.osm3s && j.osm3s.timestamp_osm_base) || osm;
       found.push(j.elements);
-      done++;
-      progress(done / (nx * ny + 1));
+      step();
     }
   };
-  await Promise.all([run(), run()]);
+  const [tracks, ...routes] = await Promise.all([run().then(() => fetchRails(tries)).then(step), ...[0, 1, 2, 3].map((layer) => fetchRoutes(layer, tries).then(step)), run()]);
+  routes.pop();
   const all = [];
   for (const part of found) for (const el of part) all.push(el);
-  const pack = packOSM(all, { osm });
+  const pack = packOSM(fillGaps(all, [...TRACED_LINES, ...routes.flat()], { ...tracks, gates: GATES }).elements, { osm });
   if (pack.w.length < 200) throw new Error('Too little trail data came back');
   /* Fuel, camps and place names are welcome but not worth losing the trails over. */
   pack.poi = await fetchPlaces().catch(() => []);
@@ -147,28 +215,15 @@ export async function fetchLand(progress = () => {}, tolerance = undefined) {
   const jobs = [...OWNER_CODES];
   const run = async () => {
     while (jobs.length) {
-      const code = jobs.shift();
-      let j;
-      for (let i = 0; ; i++) {
-        try {
-          j = await getJSON(landUrl(code, tolerance), {}, 90000);
-          if (j.error) throw new Error(j.error.message || 'Land service error');
-          break;
-        } catch (e) {
-          if (i >= 3 || navigator.onLine === false) throw e;
-          await wait(1500 * (i + 1));
-        }
-      }
+      const j = await arcgis(landUrl(jobs.shift(), tolerance));
       for (const f of regionOnly(j).features) own.features.push(f);
       done++;
       progress(done / (OWNER_CODES.length + 1));
     }
   };
-  const wildJob = getJSON(landUrl(null, tolerance), {}, 90000);
-  await Promise.all([run(), run()]);
-  const wild = regionOnly(await wildJob);
+  const [wild] = await Promise.all([arcgis(landUrl(null, tolerance)), run(), run()]);
   progress(1);
-  return packLand(own, wild);
+  return packLand(own, regionOnly(wild));
 }
 
 /* ---- the load order ---- */

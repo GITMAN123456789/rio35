@@ -24,11 +24,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # If the map servers are having a bad day, the site still goes out with the data it had.
+      # A push only rebuilds the data if the code that makes it has changed. If the map servers
+      # are having a bad day, the site still goes out with the data it had.
       - name: Get trail and land data
-        if: github.event_name != 'push' || hashFiles('data/trails.json') == '' || hashFiles('data/land.json') == ''
         continue-on-error: true
-        run: node scripts/build-data.mjs
+        run: node scripts/build-data.mjs ${{ github.event_name == 'push' && 'needed' || 'both' }}
       - name: Keep a copy of the data in the repository
         run: |
           git config user.name "github-actions[bot]"

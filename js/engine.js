@@ -345,6 +345,12 @@ export function trailQuery(box, timeout = 150) {
   );
 }
 
+/** Railroad tracks and their crossings. */
+export function railQuery(box, timeout = 120) {
+  const b = [box.s, box.w, box.n, box.e].map((v) => v.toFixed(5)).join(',');
+  return `[out:json][timeout:${timeout}];way["railway"="rail"](${b});out tags geom qt;node["railway"~"^(level_crossing|crossing)$"](${b});out qt;`;
+}
+
 export function placeQuery(box, timeout = 120) {
   const b = [box.s, box.w, box.n, box.e].map((v) => v.toFixed(5)).join(',');
   const any = (f) => `nwr${f}(${b});`;
@@ -397,6 +403,10 @@ function placeType(t) {
   return null;
 }
 
+/** A way worth keeping: something people travel on, that exists. */
+export const isRoad = (el) =>
+  el.type === 'way' && !!el.tags && !!el.tags.highway && !!el.geometry && !!el.nodes && !DROP.has(el.tags.highway) && el.tags.area !== 'yes' && !(el.tags.highway === 'footway' && SIDEWALK.has(el.tags.footway));
+
 /** Overpass elements in, compact JSON-safe region file out. */
 export function packOSM(elements, meta = {}) {
   const nodeIndex = new Map();
@@ -417,10 +427,8 @@ export function packOSM(elements, meta = {}) {
   }
 
   for (const el of elements) {
-    if (el.type !== 'way' || !el.tags || !el.tags.highway || !el.geometry || !el.nodes || seen.has(el.id)) continue;
+    if (!isRoad(el) || seen.has(el.id)) continue;
     seen.add(el.id);
-    if (DROP.has(el.tags.highway) || el.tags.area === 'yes') continue;
-    if (el.tags.highway === 'footway' && SIDEWALK.has(el.tags.footway)) continue;
     /* A road can run on for miles past the circle, where its junctions aren't loaded.
        Keep it to the first point beyond the edge; one that comes back becomes two pieces. */
     const inside = el.geometry.map((g) => !!g && inRegion(g.lon, g.lat));
@@ -447,6 +455,7 @@ export function packOSM(elements, meta = {}) {
 
     const kept = {};
     for (const key of KEEP) if (el.tags[key]) kept[key] = el.tags[key];
+    if (el.src) kept.src = el.src; // from official records rather than OpenStreetMap: see gaps.js
     const sig = JSON.stringify(kept);
     let ti = tagIndex.get(sig);
     if (ti === undefined) {
@@ -850,7 +859,7 @@ export class Network {
     for (let r = 0; r < total; r++) if (this.edgeOfRef[r] >= 0) each(r, (c) => (this.cellRef[at[c]++] = r));
 
     this.profiles = new Map();
-    this.ePriv = null; // filled in by useLand()
+    this.ePriv = null; // in a large private tract, filled in by useLand()
     this.eWild = null;
     this.eZone = null; // 1 + index into ZONES
   }
@@ -1148,7 +1157,7 @@ export class Network {
           const here = land.at(x, y);
           const shut = land.closure(x, y, here);
           seen++;
-          if (here.owner === 'private' || here.owner === 'unclear') own++;
+          if (here.open) own++;
           if (shut.wild) inWild++;
           if (shut.zone) {
             inZone++;
@@ -1661,8 +1670,8 @@ export class Network {
   summary(path, p, land = null) {
     const s = {
       len: path.len, sec: 0, kinds: {}, paved: 0, unpaved: 0, unknown: 0,
-      privRoad: 0, limited: {}, unconfirmed: 0, street: 0, highway: 0, maybe: 0, net: 0, town: 0, rough: 0,
-      land: {}, landRoad: {}, wild: {}, banned: {}, privateSpans: [], hasLand: !!land, gates: [], fords: 0,
+      privRoad: 0, traced: 0, limited: {}, unconfirmed: 0, street: 0, highway: 0, maybe: 0, net: 0, town: 0, rough: 0,
+      land: {}, open: 0, wild: {}, banned: {}, privateSpans: [], hasLand: !!land, gates: [], fords: 0,
       fits: { sxs: true, truck: true, bike: true }, bikeUnsure: false
     };
     const unplated = (p.opt.veh === 'sxs' || p.opt.veh === 'bike') && !p.opt.plated;
@@ -1679,6 +1688,7 @@ export class Network {
       if (c.reason === 'private') s.privRoad += g.len;
       else if (c.reason) s.limited[c.reason] = (s.limited[c.reason] || 0) + g.len;
       if (p.perm[ti] === 3) s.unconfirmed += g.len;
+      if (t.src === 'traced') s.traced += g.len;
       if (this.eNet[g.e] === 1) s.net += g.len;
       else if (unplated && this.eNet[g.e] === 2) s.town += g.len;
       else if (unplated && (c.k === 'hwy' || (c.k === 'road' && c.su === 1))) {
@@ -1692,8 +1702,7 @@ export class Network {
       if (land && g.len > 0) {
         const part = landAlong(path.coords.slice(g.i0, g.i1 + 1), land);
         const road = c.k === 'hwy' || c.k === 'road';
-        const into = road ? s.landRoad : s.land;
-        for (const [o, m] of Object.entries(part.owner)) into[o] = (into[o] || 0) + m;
+        for (const [o, m] of Object.entries(part.owner)) s.land[o] = (s.land[o] || 0) + m;
         if (c.k !== 'hwy') {
           for (const [n, m] of Object.entries(part.zone)) {
             if (bans(n, p.opt.veh, p.opt.plated)) s.banned[n] = (s.banned[n] || 0) + m;
@@ -1705,6 +1714,7 @@ export class Network {
             s.wild[n] = (s.wild[n] || 0) + m;
             if (m > 60) for (const v of VEH) s.fits[v] = false;
           }
+          s.open += part.open;
           for (const span of part.privateSpans) {
             const last = s.privateSpans[s.privateSpans.length - 1];
             const end = last && last[last.length - 1];
@@ -1868,6 +1878,13 @@ export class Network {
     return { type: 'FeatureCollection', features };
   }
 
+  /** Gates, in the form places come in. */
+  gates() {
+    const out = [];
+    for (const [n, code] of this.barrier) if (code !== 3) out.push([code === 1 ? 'gate' : 'locked', '', this.lon[n], this.lat[n]]);
+    return out;
+  }
+
   /** The Needles OHV streets as lines. */
   needlesLines() {
     const lines = [];
@@ -1876,16 +1893,16 @@ export class Network {
   }
 }
 
-/** Drawing priority: 1 motorway ... 5 residential. Controls when a road first appears. */
+/** Drawing priority: 1 motorway ... 5 access road, 6 side street. Controls when a road first appears. */
 function rankOf(t, k) {
-  if (k === 'aisle') return 6;
+  if (k === 'aisle') return 7;
   const h = t.highway;
   if (/^(motorway|trunk)/.test(h)) return 1;
   if (/^(primary|secondary)/.test(h)) return 2;
   if (/^(tertiary|unclassified)/.test(h)) return 3;
   if (k === 'trail' || k === 'dirt' || k === 'single') return t.name || t.ref ? 3 : 4;
   if (k === 'foot') return 4;
-  return 5;
+  return k === 'access' && !t.service ? 5 : 6;
 }
 
 /* -------------------------------------------------------------------- land */
@@ -1913,7 +1930,7 @@ export function landUrl(code, tolerance = 0.0002) {
 
 export const OWNERS = {
   private: 'Private land',
-  unclear: 'Unclassified, usually private',
+  unclear: 'Not classified by BLM',
   tribal: 'Tribal land',
   refuge: 'Wildlife refuge',
   park: 'National Park Service land',
@@ -2056,6 +2073,7 @@ function rowsOf(rings) {
 export class Land {
   constructor(pack) {
     this.made = pack.made;
+    this.tracts = !!pack.tracts; // have the large private tracts been worked out?
     this.polys = pack.polys.map(([owner, name, rings]) => {
       const out = rings.map((row) => {
         const pts = new Float64Array(row.length);
@@ -2121,16 +2139,20 @@ export class Land {
     return true;
   }
 
-  /** Owner and wilderness at a point. `owner: null` means none of the mapped owners, which here means BLM. */
+  /**
+   * Owner and wilderness at a point. `owner: null` means none of the mapped owners, which here means BLM.
+   * `open` means a large private tract that could pass for public land: see tracts.js.
+   */
   at(lon, lat) {
     const list = this.grid.get(Math.floor(lon / this.size) * 100003 + Math.floor(lat / this.size)) || [];
-    const res = { owner: null, name: '', index: -1, wild: '', wildIndex: -1 };
+    const res = { owner: null, name: '', index: -1, wild: '', wildIndex: -1, open: false };
     for (const i of list) {
       const p = this.polys[i];
       if (lon < p.x0 || lon > p.x1 || lat < p.y0 || lat > p.y1) continue;
-      if (p.owner === 'wild' ? res.wild : res.owner && res.owner !== 'unclear') continue;
+      if (p.owner === 'wild' ? res.wild : p.owner === 'open' ? res.open : res.owner && res.owner !== 'unclear') continue;
       if (!Land.#inside(p, lon, lat)) continue;
-      if (p.owner === 'wild') {
+      if (p.owner === 'open') res.open = true;
+      else if (p.owner === 'wild') {
         res.wild = p.name;
         res.wildIndex = i;
       } else {
@@ -2139,6 +2161,7 @@ export class Land {
         res.index = i;
       }
     }
+    if (res.owner !== 'private') res.open = false; // the outlines are drawn a little loosely
     return res;
   }
 
@@ -2182,12 +2205,13 @@ export class Land {
   }
 }
 
-/** Metres of a line on each kind of land, plus the private stretches to draw. */
+/** Metres of a line on each kind of land, plus the stretches in large private tracts. */
 export function landAlong(coords, land, step = 40) {
   const owner = {};
   const wild = {};
   const zone = {};
   const spans = [];
+  let total = 0;
   let open = null;
   for (let i = 1; i < coords.length; i++) {
     const [ax, ay] = coords[i - 1];
@@ -2208,13 +2232,14 @@ export function landAlong(coords, land, step = 40) {
       if (shut.zone) zone[shut.zone] = (zone[shut.zone] || 0) + part;
       const p0 = [ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n];
       const p1 = [ax + ((bx - ax) * (k + 1)) / n, ay + ((by - ay) * (k + 1)) / n];
-      if (o === 'private' || o === 'unclear') {
+      if (here.open) {
+        total += part;
         if (!open) spans.push((open = [p0]));
         open.push(p1);
       } else open = null;
     }
   }
-  return { owner, wild, zone, privateSpans: spans };
+  return { owner, wild, zone, open: total, privateSpans: spans };
 }
 
 /* ---------------------------------------------------------------- following */
